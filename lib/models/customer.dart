@@ -13,6 +13,8 @@ class Customer {
   final String status; // Paid, Pending, Due
   final DateTime expiryDate;
   final DateTime lastPaymentDate;
+  final double remainingBalance;
+  final DateTime collectionDate;
 
   Customer({
     this.id,
@@ -25,6 +27,8 @@ class Customer {
     required this.status,
     required this.expiryDate,
     required this.lastPaymentDate,
+    required this.remainingBalance,
+    required this.collectionDate,
   });
 
   Map<String, dynamic> toMap() {
@@ -39,6 +43,8 @@ class Customer {
       'status': status,
       'expiryDate': expiryDate.toIso8601String(), // Store dates as strings
       'lastPaymentDate': lastPaymentDate.toIso8601String(),
+      'remainingBalance': remainingBalance,
+      'collectionDate': collectionDate.toIso8601String(),
     };
   }
 
@@ -54,9 +60,16 @@ class Customer {
       status: map['status'],
       expiryDate: DateTime.parse(map['expiryDate']),
       lastPaymentDate: DateTime.parse(map['lastPaymentDate']),
+      remainingBalance: map['remainingBalance'] is num
+          ? (map['remainingBalance'] as num).toDouble()
+          : 0.0,
+      collectionDate:
+          map['collectionDate'] != null && map['collectionDate'] != ''
+          ? DateTime.parse(map['collectionDate'])
+          : DateTime.parse(map['expiryDate']),
     );
   }
-  
+
   // Custom getter to calculate status based on date (Dynamic Data)
   String get dynamicStatus {
     final now = DateTime.now();
@@ -65,15 +78,28 @@ class Customer {
     if (status == 'Paid' && expiryDate.isAfter(now)) return 'Paid';
     if (expiryDate.isBefore(now)) return 'Due';
     if (now.isAfter(oneDayBeforeExpiry)) return 'Pending';
-    
+
     return 'Pending';
   }
 
+  DateTime get dueDate => collectionDate;
+
+  double get dueAmount => remainingBalance > 0 ? remainingBalance : monthlyRate;
+
   // Utility method for updating objects easily
   Customer copyWith({
-    int? id, String? customerId, String? name, String? phone, String? address,
-    String? packageId, double? monthlyRate, String? status, 
-    DateTime? expiryDate, DateTime? lastPaymentDate,
+    int? id,
+    String? customerId,
+    String? name,
+    String? phone,
+    String? address,
+    String? packageId,
+    double? monthlyRate,
+    String? status,
+    DateTime? expiryDate,
+    DateTime? lastPaymentDate,
+    double? remainingBalance,
+    DateTime? collectionDate,
   }) {
     return Customer(
       id: id ?? this.id,
@@ -86,6 +112,8 @@ class Customer {
       status: status ?? this.status,
       expiryDate: expiryDate ?? this.expiryDate,
       lastPaymentDate: lastPaymentDate ?? this.lastPaymentDate,
+      remainingBalance: remainingBalance ?? this.remainingBalance,
+      collectionDate: collectionDate ?? this.collectionDate,
     );
   }
 }

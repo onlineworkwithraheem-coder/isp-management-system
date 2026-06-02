@@ -13,12 +13,7 @@ class Package {
 
   // Convert Package object to a map for database insertion
   Map<String, dynamic> toMap() {
-    return {
-      'id': id,
-      'name': name,
-      'description': description,
-      'rate': rate,
-    };
+    return {'id': id, 'name': name, 'description': description, 'rate': rate};
   }
 
   // Create a Package object from a database map

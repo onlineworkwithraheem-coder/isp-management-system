@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 import 'db/database_helper.dart';
-import 'screens/customer_management_screen.dart';
-import 'screens/package_management_screen.dart';
-import 'screens/monthly_report_screen.dart'; // NEW IMPORT
+import 'screens/admin_dashboard_screen.dart';
+import 'screens/agent_dashboard_screen.dart';
+import 'screens/login_screen.dart';
+import 'services/auth_service.dart';
 
 void main() async {
-  // Required to ensure the database can be initialized before runApp
   WidgetsFlutterBinding.ensureInitialized();
-  // Initialize the database connection
-  await DatabaseHelper.instance.database; 
+  await DatabaseHelper.instance.database;
+  await AuthService.initialize();
   runApp(const RafiqInternetApp());
 }
 
@@ -18,7 +18,7 @@ class RafiqInternetApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Rafiq InterNet Admin Panel',
+      title: 'A . INTERNET SERVICE',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         primarySwatch: Colors.indigo,
@@ -32,58 +32,47 @@ class RafiqInternetApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const AdminPanelScreen(),
+      home: const AuthGate(),
     );
   }
 }
 
-class AdminPanelScreen extends StatefulWidget {
-  const AdminPanelScreen({super.key});
+class AuthGate extends StatefulWidget {
+  const AuthGate({super.key});
 
   @override
-  State<AdminPanelScreen> createState() => _AdminPanelScreenState();
+  State<AuthGate> createState() => _AuthGateState();
 }
 
-class _AdminPanelScreenState extends State<AdminPanelScreen> {
-  int _selectedIndex = 0;
+class _AuthGateState extends State<AuthGate> {
+  bool _isInitializing = true;
 
-  static final List<Widget> _widgetOptions = <Widget>[
-    const CustomerManagementScreen(),
-    const PackageManagementScreen(),
-    const MonthlyReportScreen(), // REPLACED PLACEHOLDER with the new screen
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _prepare();
+  }
 
-  void _onItemTapped(int index) {
+  Future<void> _prepare() async {
+    await AuthService.initialize();
+    if (!mounted) return;
     setState(() {
-      _selectedIndex = index;
+      _isInitializing = false;
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Center(
-        child: _widgetOptions.elementAt(_selectedIndex),
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        items: const <BottomNavigationBarItem>[
-          BottomNavigationBarItem(
-            icon: Icon(Icons.people),
-            label: 'Customers',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.wifi),
-            label: 'Packages',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.leaderboard),
-            label: 'Reports',
-          ),
-        ],
-        currentIndex: _selectedIndex,
-        selectedItemColor: Colors.indigo,
-        onTap: _onItemTapped,
-      ),
-    );
+    if (_isInitializing) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    if (AuthService.currentUser == null) {
+      return const LoginScreen();
+    }
+
+    return AuthService.currentUser!.role == 'admin'
+        ? const AdminDashboardScreen()
+        : const AgentDashboardScreen();
   }
 }

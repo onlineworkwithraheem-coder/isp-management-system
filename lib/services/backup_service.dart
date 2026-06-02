@@ -7,6 +7,24 @@ import 'package:url_launcher/url_launcher.dart';
 import '../db/database_helper.dart';
 
 class BackupService {
+  static Future<Directory> _getExportDirectory() async {
+    try {
+      final directories = await getExternalStorageDirectories(
+        type: StorageDirectory.downloads,
+      );
+      if (directories != null && directories.isNotEmpty) {
+        final visibleDir = directories.first;
+        if (!await visibleDir.exists()) {
+          await visibleDir.create(recursive: true);
+        }
+        return visibleDir;
+      }
+    } catch (_) {
+      // Fall back to app documents folder if external storage is unavailable.
+    }
+    return await getApplicationDocumentsDirectory();
+  }
+
   /// Export and email JSON backup file
   static Future<void> exportBackup() async {
     final db = await DatabaseHelper.instance.database;
@@ -14,31 +32,39 @@ class BackupService {
     final customers = await db.query('customers');
     final packages = await db.query('packages');
 
-    final backupData = {
-      'customers': customers,
-      'packages': packages,
-    };
+    final backupData = {'customers': customers, 'packages': packages};
 
     final jsonString = jsonEncode(backupData);
 
-    final directory = await getApplicationDocumentsDirectory();
-    final filePath = join(directory.path, 'isp_backup_${DateTime.now().millisecondsSinceEpoch}.json');
+    final directory = await _getExportDirectory();
+    final filePath = join(
+      directory.path,
+      'isp_backup_${DateTime.now().millisecondsSinceEpoch}.txt',
+    );
     final file = File(filePath);
     await file.writeAsString(jsonString);
 
     // ✅ Step 1: Create mailto link
-    final subject = Uri.encodeComponent('Rafiq Internet Backup');
-    final body = Uri.encodeComponent('Attached is the latest backup from Rafiq Internet Admin App.');
-    final email = Uri.encodeComponent('rafiqinternetbackup@gmail.com'); // 🟡 Change this to your Gmail address
+    final subject = Uri.encodeComponent('A . INTERNET SERVICE Backup');
+    final body = Uri.encodeComponent(
+      'Attached is the latest backup from A . INTERNET SERVICE Admin App.',
+    );
+    final email = Uri.encodeComponent(
+      'rafiqinternetbackup@gmail.com',
+    ); // 🟡 Change this to your Gmail address
 
     final mailtoUrl = Uri.parse('mailto:$email?subject=$subject&body=$body');
 
     // ✅ Step 2: Try opening Gmail first, else share file manually
     if (await canLaunchUrl(mailtoUrl)) {
       await launchUrl(mailtoUrl);
-      await Share.shareXFiles([XFile(file.path)], text: 'Backup File from Rafiq Internet');
+      await Share.shareXFiles([
+        XFile(file.path),
+      ], text: 'Backup File from A . INTERNET SERVICE');
     } else {
-      await Share.shareXFiles([XFile(file.path)], text: 'Rafiq Internet Backup File');
+      await Share.shareXFiles([
+        XFile(file.path),
+      ], text: 'A . INTERNET SERVICE Backup File');
     }
   }
 
@@ -63,7 +89,5 @@ class BackupService {
         await txn.insert('customers', cust);
       }
     });
-
-    print("✅ Backup restored successfully. Customers: ${customers.length}, Packages: ${packages.length}");
   }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,6 +9,8 @@ import 'package:permission_handler/permission_handler.dart';
 import '../db/database_helper.dart';
 import '../models/customer.dart';
 import '../models/package.dart';
+import '../services/auth_service.dart';
+import '../services/notification_service.dart';
 import '../widgets/custom_form_fields.dart';
 import '../services/sms_service.dart'; // ADD THIS IMPORT
 
@@ -27,6 +30,8 @@ class CustomerManagementScreen extends StatefulWidget {
 class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
   List<Customer> customers = [];
   bool isLoading = false;
+  String? _sortColumn;
+  bool _sortAscending = true;
 
   // Printer (Bluetooth) state
   final BlueThermalPrinter _bluetooth = BlueThermalPrinter.instance;
@@ -43,6 +48,8 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
   bool _isPrinting = false;
   bool _isRefreshing = false;
 
+  bool get _isAgent => AuthService.currentUser?.role == 'agent';
+
   // Search & Filter state
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
@@ -52,6 +59,9 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
   @override
   void initState() {
     super.initState();
+    // Pre-request SMS permission so that payment notifications can be sent in background.
+    NotificationService.requestSmsPermission();
+
     // Initialize bluetooth then refresh customers.
     // Auto-connect to known MAC will be attempted inside _initBluetoothDevices.
     _initBluetoothDevices().whenComplete(() {
@@ -70,8 +80,6 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
   // Initialize Bluetooth bonded devices and request permissions (safe)
   Future<void> _initBluetoothDevices() async {
     try {
-      // Request relevant permissions. On platforms where these perms don't exist,
-      // permission_handler ignores them gracefully.
       await [
         Permission.bluetooth,
         Permission.bluetoothScan,
@@ -79,9 +87,7 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
         Permission.location,
       ].request();
 
-      // Proceed even if some permissions are denied; UI will show errors later.
       final bonded = await _bluetooth.getBondedDevices();
-      // isConnected may be bool or bool? depending on plugin version - normalize to bool
       final connected = (await _bluetooth.isConnected) == true;
       if (!mounted) return;
       setState(() {
@@ -90,56 +96,67 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
         _printerStatus = connected ? 'Connected' : 'Idle';
       });
 
-      // optional: listen to plugin state if available
-      try {
-        _bluetooth.onStateChanged().listen((s) {
-          if (!mounted) return;
-          setState(() => _printerStatus = 'State: $s');
-        });
-      } catch (_) {}
-
-      // Auto-connect to known MAC if present and bonded device is available
+      // Auto-connect only if MAC is present in bonded devices (require pairing first)
       final mac = _printerMacController.text.trim();
       if (mac.isNotEmpty) {
-        // try find bonded device first
         final found = _bondedDevices.firstWhere(
           (d) => (d.address ?? '').toLowerCase() == mac.toLowerCase(),
-          orElse: () => BluetoothDevice('', ''), // placeholder
+          orElse: () => BluetoothDevice('', ''),
         );
         if ((found.address ?? '').isNotEmpty) {
-          // start connect but don't await so init can complete
+          // non-blocking user-safe connect
           _connectPrinter(found);
         } else {
-          // If not bonded, skip phantom connect — require pairing first
-          debugPrint('Auto-connect skipped: device not bonded for MAC: $mac');
+          debugPrint(
+            'Auto-connect skipped: MAC not bonded. Pair device in Settings: $mac',
+          );
         }
       }
     } catch (e, st) {
       if (!mounted) return;
-      setState(() => _printerStatus = 'Init error: $e');
+      setState(() => _printerStatus = 'Init error');
       debugPrint('Bluetooth init error: $e\n$st');
     }
   }
 
   Future<void> _connectPrinter(BluetoothDevice device) async {
-    final addr = (device.address ?? '');
+    final addr = (device.address ?? '').trim();
     if (addr.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid printer address')),
+          const SnackBar(
+            content: Text('Printer not paired. Pair in Settings first.'),
+          ),
         );
       }
       return;
     }
 
-    if (!mounted) return;
+    // prevent parallel connect attempts
+    if (_isConnecting) {
+      debugPrint('Connect skipped: already connecting');
+      return;
+    }
+
     setState(() {
       _isConnecting = true;
-      _printerStatus = 'Connecting to ${device.name ?? device.address}...';
+      _printerStatus = 'Connecting to ${device.name ?? addr}...';
     });
 
     try {
-      // Attempt connection (do not call plugin methods that don't exist)
+      // try to ensure a clean state: disconnect if already connected
+      try {
+        final currentlyConnected = (await _bluetooth.isConnected) == true;
+        if (currentlyConnected) {
+          await _bluetooth.disconnect();
+          // small pause to let native stack clean up
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        }
+      } catch (e) {
+        // ignore disconnect errors and continue to connect
+        debugPrint('Pre-connect disconnect ignored: $e');
+      }
+
       await _bluetooth.connect(device);
       final connected = (await _bluetooth.isConnected) == true;
       if (!mounted) return;
@@ -147,19 +164,41 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
         _selectedPrinter = device;
         _printerConnected = connected;
         _printerStatus = connected
-            ? 'Connected: ${device.name ?? device.address}'
+            ? 'Connected: ${device.name ?? addr}'
             : 'Not connected';
-        _isConnecting = false;
       });
-      debugPrint('Printer connect result: $connected for ${device.address}');
-    } catch (e, st) {
+      debugPrint('Connected to printer $addr: $connected');
+    } on PlatformException catch (e, st) {
+      debugPrint('PlatformException during connect: $e\n$st');
+      // treat "already connected" as success (plugin native state may differ)
+      final message = (e.message ?? '').toLowerCase();
+      if (message.contains('already connected')) {
+        if (!mounted) return;
+        setState(() {
+          _selectedPrinter = device;
+          _printerConnected = true;
+          _printerStatus = 'Connected (already): ${device.name ?? addr}';
+        });
+        return;
+      }
+
       if (!mounted) return;
       setState(() {
-        _printerStatus = 'Connect error: $e';
-        _isConnecting = false;
+        _printerConnected = false;
+        _printerStatus = 'Connect failed';
       });
-      debugPrint('Printer connect error: $e\n$st');
+      _showErrorDialog('Printer connect failed', '${e.message ?? e}');
+    } catch (e, st) {
+      debugPrint('Unexpected error during connect: $e\n$st');
+      if (!mounted) return;
+      setState(() {
+        _printerConnected = false;
+        _printerStatus = 'Connect failed';
+      });
       _showErrorDialog('Printer connect failed', e.toString());
+    } finally {
+      if (!mounted) return;
+      setState(() => _isConnecting = false);
     }
   }
 
@@ -341,10 +380,23 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
     }
   }
 
-  // Filtered view computed from customers, search query and status filter
-  List<Customer> get _filteredCustomers {
+  //  Computed view that is both filtered and sorted
+  List<Customer> get _processedCustomers {
+    // take a copy to avoid modifying the original list
+    final processed = List<Customer>.from(customers);
+
+    // Sort the list if a column is selected
+    if (_sortColumn == 'package') {
+      processed.sort((a, b) {
+        // Sorting by packageId will group customers by their package.
+        final comparison = a.packageId.compareTo(b.packageId);
+        return _sortAscending ? comparison : -comparison;
+      });
+    }
+
+    // Filter the sorted list
     final q = _searchQuery.trim().toLowerCase();
-    return customers.where((c) {
+    return processed.where((c) {
       if (_selectedStatusFilter != 'All' &&
           c.dynamicStatus != _selectedStatusFilter) {
         return false;
@@ -509,7 +561,7 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
     // Note: The ability to launch SMS to multiple recipients is heavily platform-dependent.
     // We send a generic reminder that applies to all selected users.
     final genericMessage =
-        'Dear Customer, this is a reminder that your Rafiq InterNet subscription is set to expire tomorrow. Please pay to ensure uninterrupted service. Thank you, Rafiq InterNet.';
+        'Dear Customer, this is a reminder that your A . INTERNET SERVICE subscription is set to expire tomorrow. Please pay to ensure uninterrupted service. Thank you, A . INTERNET SERVICE.';
 
     // Try to launch with multiple recipients separated by commas (standard practice)
     final recipients = phoneNumbers.join(',');
@@ -543,6 +595,24 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
         backgroundColor: Colors.indigo,
         foregroundColor: Colors.white,
         actions: [
+          IconButton(
+            icon: Icon(
+              _sortColumn == 'package'
+                  ? (_sortAscending ? Icons.arrow_downward : Icons.arrow_upward)
+                  : Icons.sort,
+            ),
+            tooltip: 'Sort by Package',
+            onPressed: () {
+              setState(() {
+                if (_sortColumn == 'package') {
+                  _sortAscending = !_sortAscending;
+                } else {
+                  _sortColumn = 'package';
+                  _sortAscending = true;
+                }
+              });
+            },
+          ),
           // Printer panel button (opens a bottom sheet to manage/connect printer)
           Stack(
             alignment: Alignment.center,
@@ -655,7 +725,7 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                               ),
                             ),
                             Expanded(
-                              child: _filteredCustomers.isEmpty
+                              child: _processedCustomers.isEmpty
                                   ? Center(
                                       child: Text(
                                         'No customers match the current search/filter.',
@@ -667,10 +737,10 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                                   : RefreshIndicator(
                                       onRefresh: refreshCustomers,
                                       child: ListView.builder(
-                                        itemCount: _filteredCustomers.length,
+                                        itemCount: _processedCustomers.length,
                                         itemBuilder: (context, index) {
                                           final customer =
-                                              _filteredCustomers[index];
+                                              _processedCustomers[index];
                                           return _buildCustomerTile(customer);
                                         },
                                       ),
@@ -681,10 +751,12 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                 ),
               ],
             ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showCustomerForm(),
-        child: const Icon(Icons.person_add_alt_1),
-      ),
+      floatingActionButton: _isAgent
+          ? null
+          : FloatingActionButton(
+              onPressed: () => _showCustomerForm(),
+              child: const Icon(Icons.person_add_alt_1),
+            ),
     );
   }
 
@@ -768,11 +840,21 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Expires: ${DateFormat('MMM d').format(customer.expiryDate)}',
+              'Collect: ${DateFormat('MMM d').format(customer.collectionDate)}',
               style: const TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
                 color: Colors.black54,
+              ),
+            ),
+            Text(
+              'Due: ${currencyFormatter.format(customer.dueAmount)}',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+                color: customer.remainingBalance > 0
+                    ? Colors.red.shade700
+                    : Colors.green.shade700,
               ),
             ),
           ],
@@ -799,6 +881,7 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
       ),
       builder: (context) {
         return CustomerDetailDialog(
+          isAgent: _isAgent,
           customer: customer,
           packageName: packageName,
           monthlyRate: monthlyRate,
@@ -817,18 +900,52 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
             // Handle payment status update
             if (newStatus == 'Paid') {
               final oldExpiry = customer.expiryDate;
-              final newExpiry = customer.expiryDate.add(
-                const Duration(days: 30),
+              final previousBalance = customer.remainingBalance > 0
+                  ? customer.remainingBalance
+                  : customer.monthlyRate;
+              final newRemainingBalance = (previousBalance - amountPaid).clamp(
+                0.0,
+                double.infinity,
               );
+              final isFullyPaid = newRemainingBalance == 0.0;
+              final newExpiry = isFullyPaid
+                  ? customer.expiryDate.add(const Duration(days: 30))
+                  : customer.expiryDate;
+              final updatedCollectionDate = isFullyPaid
+                  ? newExpiry
+                  : customer.collectionDate;
+
               final updatedCustomer = customer.copyWith(
-                status: 'Paid',
+                status: isFullyPaid ? 'Paid' : 'Due',
                 lastPaymentDate: DateTime.now(),
                 expiryDate: newExpiry,
+                remainingBalance: newRemainingBalance,
+                collectionDate: updatedCollectionDate,
               );
               await DatabaseHelper.instance.updateCustomer(updatedCustomer);
+
+              final agentName = AuthService.currentUser?.fullName ?? 'Agent';
+              await NotificationService.sendPaymentSmsNotifications(
+                updatedCustomer,
+                packageName,
+                amountPaid,
+                agentName,
+              );
+
+              // Also send WhatsApp notifications to customer and admin
+              try {
+                await NotificationService.sendPaymentWhatsappNotifications(
+                  updatedCustomer,
+                  packageName,
+                  amountPaid,
+                  agentName,
+                );
+              } catch (e) {
+                debugPrint('WhatsApp notification failed: $e');
+              }
+
               if (mounted) {
                 // Generate and display slip using updatedCustomer
-                // Print slip should include OLD expiry (as requested)
                 _showPaymentSlip(
                   context,
                   updatedCustomer,
@@ -837,6 +954,13 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
                   oldExpiry, // pass old expiry to show on slip
                 );
                 refreshCustomers();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Payment recorded. SMS and WhatsApp notifications sent.',
+                    ),
+                  ),
+                );
               }
             } else {
               final updatedCustomer = customer.copyWith(status: newStatus);
@@ -857,25 +981,36 @@ class _CustomerManagementScreenState extends State<CustomerManagementScreen> {
     String packageName,
     DateTime oldExpiry, // now showing old expiry on slip
   ) {
+    final previousBalance = customer.remainingBalance > 0
+        ? customer.remainingBalance
+        : customer.monthlyRate;
+    final newBalance = (previousBalance - amountPaid).clamp(
+      0.0,
+      double.infinity,
+    );
     final slipContent =
         """
 ========================================
-       RAFIQ INTERNET AND CABLES
-         PAYMENT RECEIPT (80mm)
+       A.INTERNET AND CABLES
+         PAYMENT RECEIPT 
 ========================================
 Customer: ${customer.name}
 ID: ${customer.customerId}
 Package: $packageName
 -----------------------------------------
+Previous Balance: ${currencyFormatter.format(previousBalance)}
 Amount Paid:  ${currencyFormatter.format(amountPaid)}
+Remaining Balance: ${currencyFormatter.format(newBalance)}
+Collection Date: ${DateFormat('MMM d, yyyy').format(customer.collectionDate)}
+New Expiry: ${DateFormat('MMM d, yyyy').format(customer.expiryDate)}
 -----------------------------------------
 Date: ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())}
-Expiry Date (old): ${DateFormat('MMM d, yyyy').format(oldExpiry)}
-Status: PAID (Thank You!)
+Status: ${newBalance == 0.0 ? 'PAID (Thank You!)' : 'PARTIAL PAYMENT'}
 -----------------------------------------
 Online Payments:
- Easypaisa / JazzCash: 03142190181 (Muhammad Rafiq)
-Contact: Muhammad Rafiq - 03142190181
+ Easypaisa / JazzCash: 03153596832 (Rukh Ali)
+
+Complaint Number: 03102353756
 ========================================
 Thank you for your payment!
 """;
@@ -929,9 +1064,17 @@ Thank you for your payment!
                 );
 
                 try {
+                  final previousBalance = customer.remainingBalance > 0
+                      ? customer.remainingBalance
+                      : customer.monthlyRate;
+                  final newBalance = (previousBalance - amountPaid).clamp(
+                    0.0,
+                    double.infinity,
+                  );
+
                   // Print 80mm-friendly slip using plugin API
                   _bluetooth.printNewLine();
-                  _bluetooth.printCustom('RAFIQ INTERNET AND CABLE', 3, 1);
+                  _bluetooth.printCustom('A. INTERNET AND CABLE', 3, 1);
                   _bluetooth.printNewLine();
                   _bluetooth.printCustom('PAYMENT RECEIPT', 2, 1);
                   _bluetooth.printNewLine();
@@ -944,8 +1087,28 @@ Thank you for your payment!
                     0,
                   );
                   _bluetooth.printLeftRight(
+                    'Previous Balance:',
+                    currencyFormatter.format(previousBalance),
+                    1,
+                  );
+                  _bluetooth.printLeftRight(
                     'Amount Paid:',
                     currencyFormatter.format(amountPaid),
+                    1,
+                  );
+                  _bluetooth.printLeftRight(
+                    'Remaining Balance:',
+                    currencyFormatter.format(newBalance),
+                    1,
+                  );
+                  _bluetooth.printLeftRight(
+                    'Collection Date:',
+                    DateFormat('MMM d, yyyy').format(customer.collectionDate),
+                    1,
+                  );
+                  _bluetooth.printLeftRight(
+                    'New Expiry:',
+                    DateFormat('MMM d, yyyy').format(customer.expiryDate),
                     1,
                   );
                   _bluetooth.printLeftRight(
@@ -953,19 +1116,15 @@ Thank you for your payment!
                     DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now()),
                     1,
                   );
-                  _bluetooth.printLeftRight(
-                    'Expiry:',
-                    DateFormat('MMM d, yyyy').format(oldExpiry),
-                    1,
-                  );
                   _bluetooth.printNewLine();
                   _bluetooth.printCustom('Status: PAID (Thank You!)', 1, 1);
                   _bluetooth.printNewLine();
                   _bluetooth.printCustom('Online Payments:', 1, 1);
                   _bluetooth.printCustom('Easypaisa / JazzCash', 1, 1);
-                  _bluetooth.printCustom('03142190181 (Muhammad Rafiq)', 1, 1);
+                  _bluetooth.printCustom('03153596832 (Rukh Ali)', 1, 1);
                   _bluetooth.printNewLine();
-                  _bluetooth.printCustom('For Complain: 03142190181', 1, 1);
+                  _bluetooth.printCustom('Admin: 03102353756', 1, 1);
+                  _bluetooth.printCustom('Complaint: 03102353756', 1, 1);
                   _bluetooth.printNewLine();
                   try {
                     _bluetooth.paperCut();
@@ -1000,7 +1159,7 @@ Thank you for your payment!
               onPressed: () {
                 Share.share(
                   slipContent,
-                  subject: 'Rafiq InterNet Payment Receipt',
+                  subject: 'A . INTERNET SERVICE Payment Receipt',
                 );
                 Navigator.pop(ctx);
               },
@@ -1058,6 +1217,8 @@ class _CustomerFormState extends State<CustomerForm> {
   double? _rate;
   DateTime? _expiryDate;
   DateTime _lastPaymentDate = DateTime.now().subtract(const Duration(days: 30));
+  DateTime? _collectionDate;
+  double? _remainingBalance;
 
   List<Package> packages = [];
   bool isLoadingPackages = true;
@@ -1075,9 +1236,13 @@ class _CustomerFormState extends State<CustomerForm> {
       _rate = widget.customer!.monthlyRate;
       _expiryDate = widget.customer!.expiryDate;
       _lastPaymentDate = widget.customer!.lastPaymentDate;
+      _collectionDate = widget.customer!.collectionDate;
+      _remainingBalance = widget.customer!.remainingBalance;
     } else {
       // Set default expiry to next month if creating a new customer
       _expiryDate = DateTime.now().add(const Duration(days: 30));
+      _collectionDate = _expiryDate;
+      _remainingBalance = null;
     }
   }
 
@@ -1127,6 +1292,8 @@ class _CustomerFormState extends State<CustomerForm> {
             : 'Pending', // New customers start as Pending
         expiryDate: _expiryDate!,
         lastPaymentDate: _lastPaymentDate,
+        remainingBalance: _remainingBalance ?? _rate!,
+        collectionDate: _collectionDate ?? _expiryDate!,
       );
 
       if (isUpdating) {
@@ -1211,7 +1378,24 @@ class _CustomerFormState extends State<CustomerForm> {
                 _expiryDate,
                 (date) => setState(() => _expiryDate = date),
               ),
-
+              const SizedBox(height: 16),
+              _buildDateRow(
+                context,
+                'Payment Collection Date',
+                _collectionDate,
+                (date) => setState(() => _collectionDate = date),
+              ),
+              const SizedBox(height: 16),
+              buildCustomTextField(
+                initialValue: _remainingBalance != null
+                    ? _remainingBalance!.toStringAsFixed(0)
+                    : '',
+                label: 'Remaining Balance (PKR)',
+                readOnly: true,
+                onSaved: (_) {},
+                icon: Icons.account_balance_wallet,
+                validator: (_) => null,
+              ),
               const SizedBox(height: 20),
               ElevatedButton.icon(
                 onPressed: _saveCustomer,
@@ -1351,6 +1535,7 @@ class CustomerDetailDialog extends StatelessWidget {
   final Customer customer;
   final String packageName;
   final double monthlyRate;
+  final bool isAgent;
   final VoidCallback onDelete;
   final VoidCallback onEdit;
   final Function(String newStatus, double amountPaid) onUpdateStatus;
@@ -1360,6 +1545,7 @@ class CustomerDetailDialog extends StatelessWidget {
     required this.customer,
     required this.packageName,
     required this.monthlyRate,
+    required this.isAgent,
     required this.onDelete,
     required this.onEdit,
     required this.onUpdateStatus,
@@ -1423,6 +1609,17 @@ class CustomerDetailDialog extends StatelessWidget {
               Icons.date_range,
             ),
             _buildDetailRow(
+              'Collection Date',
+              DateFormat('MMM d, yyyy').format(customer.collectionDate),
+              Icons.event,
+            ),
+            _buildDetailRow(
+              'Remaining Balance',
+              currencyFormatter.format(customer.remainingBalance),
+              Icons.account_balance_wallet,
+              color: customer.remainingBalance > 0 ? Colors.red : Colors.green,
+            ),
+            _buildDetailRow(
               'Next Expiry',
               DateFormat('MMM d, yyyy').format(customer.expiryDate),
               Icons.calendar_today,
@@ -1457,34 +1654,39 @@ class CustomerDetailDialog extends StatelessWidget {
             const SizedBox(height: 10),
 
             // Action Buttons
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: onEdit,
-                    icon: const Icon(Icons.edit, size: 18),
-                    label: const Text('Edit', style: TextStyle(fontSize: 14)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.blue.shade100,
-                      foregroundColor: Colors.blue.shade800,
+            if (!isAgent)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: onEdit,
+                      icon: const Icon(Icons.edit, size: 18),
+                      label: const Text('Edit', style: TextStyle(fontSize: 14)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.blue.shade100,
+                        foregroundColor: Colors.blue.shade800,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () => _showDeleteConfirmation(context, onDelete),
-                    icon: const Icon(Icons.delete, size: 18),
-                    label: const Text('Delete', style: TextStyle(fontSize: 14)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.red.shade100,
-                      foregroundColor: Colors.red.shade800,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () =>
+                          _showDeleteConfirmation(context, onDelete),
+                      icon: const Icon(Icons.delete, size: 18),
+                      label: const Text(
+                        'Delete',
+                        style: TextStyle(fontSize: 14),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade100,
+                        foregroundColor: Colors.red.shade800,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
           ],
         ),
       ),
@@ -1620,8 +1822,12 @@ class CustomerDetailDialog extends StatelessWidget {
     Customer customer,
     String packageName,
   ) async {
+    final dueDate = customer.collectionDate;
+    final amountDue = customer.remainingBalance > 0
+        ? customer.remainingBalance
+        : customer.monthlyRate;
     final message =
-        'Dear ${customer.name} (${customer.customerId}), your Rafiq InterNet package ($packageName) expires on ${DateFormat('MMM d, yyyy').format(customer.expiryDate)}. Please pay ${currencyFormatter.format(monthlyRate)} to continue uninterrupted service. Thank you, Rafiq InterNet.';
+        'Dear ${customer.name} (${customer.customerId}), your A . INTERNET SERVICE package ($packageName) is due on ${DateFormat('MMM d, yyyy').format(dueDate)}. Amount due: ${currencyFormatter.format(amountDue)}. Please pay on time. Thank you, A . INTERNET SERVICE.';
     final uri = Uri.parse(
       'sms:${customer.phone}?body=${Uri.encodeComponent(message)}',
     );

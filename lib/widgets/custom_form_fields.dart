@@ -18,7 +18,9 @@ Widget buildCustomTextField({
       maxLines: maxLines,
       decoration: InputDecoration(
         labelText: label,
-        prefixIcon: icon != null ? Icon(icon, color: Colors.indigo.shade400) : null,
+        prefixIcon: icon != null
+            ? Icon(icon, color: Colors.indigo.shade400)
+            : null,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(color: Colors.indigo.shade200),
@@ -33,12 +35,14 @@ Widget buildCustomTextField({
         ),
       ),
       keyboardType: keyboardType,
-      validator: validator ?? (value) {
-        if (value == null || value.isEmpty) {
-          return 'Please enter $label';
-        }
-        return null;
-      },
+      validator:
+          validator ??
+          (value) {
+            if (value == null || value.isEmpty) {
+              return 'Please enter $label';
+            }
+            return null;
+          },
       onSaved: onSaved,
     ),
   );

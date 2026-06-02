@@ -5,13 +5,17 @@ import '../models/package.dart';
 import '../widgets/custom_form_fields.dart';
 
 // Format used across the app
-final currencyFormatter = NumberFormat.currency(locale: 'en_PK', symbol: 'PKR ');
+final currencyFormatter = NumberFormat.currency(
+  locale: 'en_PK',
+  symbol: 'PKR ',
+);
 
 class PackageManagementScreen extends StatefulWidget {
   const PackageManagementScreen({super.key});
 
   @override
-  State<PackageManagementScreen> createState() => _PackageManagementScreenState();
+  State<PackageManagementScreen> createState() =>
+      _PackageManagementScreenState();
 }
 
 class _PackageManagementScreenState extends State<PackageManagementScreen> {
@@ -39,7 +43,8 @@ class _PackageManagementScreenState extends State<PackageManagementScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => PackageForm(package: package, onSaved: refreshPackages),
+      builder: (context) =>
+          PackageForm(package: package, onSaved: refreshPackages),
     );
   }
 
@@ -54,20 +59,20 @@ class _PackageManagementScreenState extends State<PackageManagementScreen> {
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : packages.isEmpty
-              ? Center(
-                  child: Text(
-                    'No packages defined yet.\nTap + to add your service packages.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
-                  ),
-                )
-              : ListView.builder(
-                  itemCount: packages.length,
-                  itemBuilder: (context, index) {
-                    final package = packages[index];
-                    return _buildPackageTile(package);
-                  },
-                ),
+          ? Center(
+              child: Text(
+                'No packages defined yet.\nTap + to add your service packages.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+              ),
+            )
+          : ListView.builder(
+              itemCount: packages.length,
+              itemBuilder: (context, index) {
+                final package = packages[index];
+                return _buildPackageTile(package);
+              },
+            ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => _showPackageForm(),
         child: const Icon(Icons.add_circle_outline),
@@ -82,7 +87,11 @@ class _PackageManagementScreenState extends State<PackageManagementScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: ListTile(
         contentPadding: const EdgeInsets.all(16),
-        leading: const Icon(Icons.settings_ethernet, color: Colors.indigo, size: 40),
+        leading: const Icon(
+          Icons.settings_ethernet,
+          color: Colors.indigo,
+          size: 40,
+        ),
         title: Text(
           package.name,
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
@@ -90,7 +99,11 @@ class _PackageManagementScreenState extends State<PackageManagementScreen> {
         subtitle: Text(package.description),
         trailing: Text(
           currencyFormatter.format(package.rate),
-          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: Colors.green),
+          style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 16,
+            color: Colors.green,
+          ),
         ),
         onTap: () => _showPackageForm(package: package),
       ),
@@ -127,7 +140,7 @@ class _PackageFormState extends State<PackageForm> {
   Future _savePackage() async {
     if (_formKey.currentState!.validate()) {
       _formKey.currentState!.save();
-      
+
       final isUpdating = widget.package != null;
       final package = Package(
         id: isUpdating ? widget.package!.id : null,
@@ -141,18 +154,17 @@ class _PackageFormState extends State<PackageForm> {
       } else {
         await DatabaseHelper.instance.createPackage(package);
       }
-      
+
       widget.onSaved();
       if (mounted) Navigator.of(context).pop();
     }
   }
-  
+
   Future _deletePackage() async {
     await DatabaseHelper.instance.deletePackage(widget.package!.id!);
     widget.onSaved();
     if (mounted) Navigator.of(context).pop();
   }
-
 
   void _showDeleteConfirmation(BuildContext context) {
     showDialog(
@@ -162,13 +174,19 @@ class _PackageFormState extends State<PackageForm> {
           title: const Text('Confirm Deletion'),
           content: Text('Are you sure you want to delete package ${_name!}?'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
             ElevatedButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                _deletePackage(); 
+                _deletePackage();
               },
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red,
+                foregroundColor: Colors.white,
+              ),
               child: const Text('Delete'),
             ),
           ],
@@ -195,7 +213,11 @@ class _PackageFormState extends State<PackageForm> {
             children: [
               Text(
                 isUpdating ? 'Edit Package Details' : 'Add New Package',
-                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.indigo),
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.indigo,
+                ),
               ),
               const Divider(height: 30),
               buildCustomTextField(
@@ -246,7 +268,9 @@ class _PackageFormState extends State<PackageForm> {
                     child: ElevatedButton.icon(
                       onPressed: _savePackage,
                       icon: const Icon(Icons.save),
-                      label: Text(isUpdating ? 'Update Package' : 'Save Package'),
+                      label: Text(
+                        isUpdating ? 'Update Package' : 'Save Package',
+                      ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.indigo,
                         foregroundColor: Colors.white,
